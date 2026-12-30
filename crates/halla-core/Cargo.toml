@@ -1,0 +1,26 @@
+[package]
+name = "halla-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+fake = []
+
+[dependencies]
+jiff = "1.1.1"
+oo7 = "0.7.3"
+rand = "0.9"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "form", "hickory-dns"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.27"
+tokio = { version = "1.55.1", features = ["time", "sync"] }
+tracing = "0.1.45"
+
+[dev-dependencies]
+halla-core = { path = ".", features = ["fake"] }
+tempfile = "3.27.0"
+tokio = { version = "1.55.1", features = ["macros", "rt-multi-thread"] }
+wiremock = "0.6.5"

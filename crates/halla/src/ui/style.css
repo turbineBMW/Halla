@@ -1,0 +1,34 @@
+/* Keep's note colours, mixed into whatever the theme's card colour is. */
+.halla-tint { --note: transparent; }
+.halla-RED { --note: #e5534b; } .halla-ORANGE { --note: #e8833a; } .halla-YELLOW { --note: #e3b341; }
+.halla-GREEN { --note: #6cbf5c; } .halla-TEAL { --note: #2eb8a6; } .halla-BLUE { --note: #58b0e0; }
+.halla-CERULEAN { --note: #4a7de0; } .halla-PURPLE { --note: #9a6ae0; } .halla-PINK { --note: #e06aa8; }
+.halla-BROWN { --note: #a5784f; } .halla-GRAY { --note: #8b949e; }
+
+.halla-card { padding: 0; border-radius: 12px; font-weight: normal; border: 1px solid color-mix(in srgb, currentColor 12%, transparent); background: alpha(currentColor, 0.04); box-shadow: none; }
+.halla-card:hover { background: alpha(currentColor, 0.08); }
+.halla-card.halla-colored { background: color-mix(in srgb, var(--note) 24%, var(--window-bg-color)); border-color: color-mix(in srgb, var(--note) 38%, var(--window-bg-color)); }
+.halla-card.halla-colored:hover { background: color-mix(in srgb, var(--note) 32%, var(--window-bg-color)); }
+.halla-card picture { border-radius: 11px 11px 0 0; }
+.halla-card-title { font-weight: bold; font-size: 1.05em; }
+.halla-chip { background: alpha(currentColor, 0.1); border-radius: 999px; padding: 2px 9px; font-size: 0.8em; }
+.halla-section { font-size: 0.8em; font-weight: bold; opacity: 0.65; }
+
+.halla-editor.halla-colored { background: color-mix(in srgb, var(--note) 22%, var(--window-bg-color)); }
+.halla-editor headerbar { background: transparent; box-shadow: none; }
+.halla-title, .halla-title text { background: transparent; font-weight: bold; font-size: 1.25em; }
+.halla-body, .halla-body text, .halla-item, .halla-item text { background: transparent; }
+.halla-items { background: transparent; }
+.halla-items > row { padding: 0; background: transparent; }
+.halla-done { opacity: 0.55; }
+.halla-handle { opacity: 0; }
+row:hover .halla-handle, .halla-handle:focus { opacity: 0.6; }
+.halla-drop { box-shadow: inset 0 2px 0 0 var(--accent-bg-color); }
+
+.halla-format { padding: 4px 8px 6px; }
+.halla-format button { min-width: 34px; padding-left: 6px; padding-right: 6px; }
+.halla-format separator { margin: 8px 4px; }
+
+.halla-swatch { min-width: 30px; min-height: 30px; padding: 0; border-radius: 999px; background: color-mix(in srgb, var(--note) 70%, var(--window-bg-color)); border: 2px solid alpha(currentColor, 0.15); }
+.halla-swatch.halla-DEFAULT { background: var(--window-bg-color); }
+.halla-swatch.halla-current { border-color: var(--accent-bg-color); }

@@ -1,0 +1,26 @@
+[package]
+name = "halla"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+halla-core = { path = "../halla-core", features = ["fake"] }
+adw = { version = "0.9", package = "libadwaita", features = ["v1_7"] }
+gtk4 = { version = "0.11", features = ["v4_18"] }
+webkit6 = "0.6"
+sourceview5 = "0.11"
+libspelling = "0.5"
+async-channel = "2"
+serde = { version = "1", features = ["derive"] }
+anyhow = "1.0.105"
+tracing = "0.1.45"
+serde_json = "1.0.157"
+directories = "6"
+tokio = { version = "1.55.1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+
+[dev-dependencies]
+tokio = { version = "1.55.1", features = ["test-util"] }
+halla-core = { path = "../halla-core", features = ["fake"] }
+tempfile = "3"

@@ -40,9 +40,11 @@ window.halla-transparent { background-color: transparent; }
 /* What was drawn on the window background just cleared: the
    notes page, both pages
    when the split view is collapsed, and the sign-in and loading
-   pages the notes replace. Dialogs, popovers, toasts and the banner
-   paint their own backgrounds. */
-window.halla-transparent .halla-root > :not(navigation-split-view),
+   pages the notes replace. The notes' split view sits in a toast
+   overlay, which has to stay clear: it is behind the sidebar too.
+   Dialogs, popovers, toasts and the banner paint their own
+   backgrounds. */
+window.halla-transparent .halla-root > :not(toastoverlay),
 window.halla-transparent navigation-split-view > .content-pane,
 window.halla-transparent navigation-split-view > navigation-view > navigation-view-page {
     background-color: var(--window-bg-color);
@@ -201,5 +203,6 @@ mod tests {
         }
         split.set_collapsed(false);
         pane(&sidebar, "sidebar-pane");
+        assert_eq!(adw::ToastOverlay::new().css_name(), "toastoverlay");
     }
 }

@@ -105,7 +105,7 @@ fn formats(tx: &Connection, filter: &str, args: impl rusqlite::Params) -> Result
 fn format_of(tx: &Connection, note: &str) -> Result<Option<Format>> { Ok(formats(tx, "WHERE note = ?1", [note])?.remove(note)) }
 
 fn set_meta(tx: &Connection, key: &str, value: &str) -> Result<()> {
-    tx.execute("INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = ?2", [key, value])?;
+    tx.execute("INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = ?2 WHERE value != ?2", [key, value])?;
     Ok(())
 }
 

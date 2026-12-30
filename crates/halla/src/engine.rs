@@ -1,19 +1,24 @@
 //! Syncing in the background. The interface edits the local store and calls `kick`; a task on
 //! tokio does the rest and reports back through `events`.
 use halla_core::{Error, KeepClient, Media, Note, Result, Store, client::Remote, sync};
-use std::{path::PathBuf, sync::{Arc, Mutex, MutexGuard}, time::Duration};
+use std::{path::PathBuf, sync::{Arc, Mutex, MutexGuard, atomic::{AtomicBool, Ordering}}, time::Duration};
 use tokio::sync::Notify;
-
-/// How often to look for changes made elsewhere, by how likely someone is to be watching. Keep
-/// allows 150 requests a minute, and a look that finds nothing is one.
-const POLL: [(Watching, Duration); 3] = [(Watching::Active, Duration::from_secs(4)), (Watching::Visible, Duration::from_secs(8)), (Watching::Hidden, Duration::from_secs(60))];
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Watching { Active, Visible, Hidden }
 
 impl Watching {
-    fn poll(self) -> Duration { POLL.iter().find(|(w, _)| *w == self).map_or(Duration::from_secs(60), |(_, d)| *d) }
+    /// How often to look for changes made elsewhere. Google's push channel is closed to the
+    /// identity Halla signs in with, but a look that finds nothing is one request of half a
+    /// kilobyte, and Keep allows 150 a minute.
+    fn poll(self) -> Duration {
+        let seconds = match self { Self::Active => 2, Self::Visible => 3, Self::Hidden => 15 };
+        Duration::from_secs(if SAVE_POWER.load(Ordering::Relaxed) { seconds * 4 } else { seconds })
+    }
 }
+
+/// Look less often while the system is saving power.
+pub static SAVE_POWER: AtomicBool = AtomicBool::new(false);
 
 /// Wait for a pause in typing before uploading, but not longer than the second value.
 const PAUSE: Duration = Duration::from_millis(1200);
@@ -156,13 +161,13 @@ mod tests {
         let synced = async || { while !matches!(events.recv().await.unwrap(), Event::Synced { .. }) {} tokio::time::Instant::now() };
         let start = synced().await;
         let hidden = synced().await;
-        assert_eq!((hidden - start).as_secs(), 60);
+        assert_eq!((hidden - start).as_secs(), 15);
         // Coming back after longer than the short pause means looking right away.
-        tokio::time::sleep(Duration::from_secs(30)).await;
+        tokio::time::sleep(Duration::from_secs(10)).await;
         watching.send(Watching::Active).unwrap();
         let back = synced().await;
-        assert_eq!((back - hidden).as_secs(), 30);
-        assert_eq!((synced().await - back).as_secs(), 4);
+        assert_eq!((back - hidden).as_secs(), 10);
+        assert_eq!((synced().await - back).as_secs(), 2);
         task.abort();
     }
 }

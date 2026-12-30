@@ -37,8 +37,8 @@ token, remove the Android device under *Your devices* in the Google account's se
   - `wire.rs`     — helpers for the raw JSON
   - `model.rs`    — the read-only `Note` the interface shows
 - `crates/halla/src/` — the app
-  - `engine.rs`   — syncs in the background: after edits, every few seconds while the window is
-    in use, and every minute while it is hidden
+  - `engine.rs`   — syncs in the background: after edits, every 2 to 3 seconds while the window
+    can be seen, and every 15 while it is hidden
   - `ui/`         — the window: `notes` (sections and grid), `card`, `masonry`, `editor`, `rich`
     (formatted text), `labels`, `prefs`
   - `login.rs`    — Google's sign-in page in a WebView
@@ -100,6 +100,11 @@ combined. If Google refuses formatting, text keeps syncing.
     A position out of range gives error 400.
   - Text sent the plain way is merged into the document: new characters look like the one before
     them, a new line break ends a normal paragraph.
+
+- Push: Keep's website is told about changes over
+  `signaler-pa.googleapis.com/punctual/multi-watch/channel`, on a private topic named `keep`. It
+  takes the scope `client_channel`, which Google refuses to the Android app's identity
+  (`RESTRICTED_CLIENT`), so Halla polls instead. An empty poll is about 570 bytes.
 
 Not known yet: how images are uploaded.
 

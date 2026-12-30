@@ -73,7 +73,10 @@ fn window(demo: bool) -> Result<()> {
             sidebar::install(&display);
             omarchy::install(&display);
         }
-        power::watch(sidebar::set_power_saver);
+        power::watch(|on| {
+            engine::SAVE_POWER.store(on, std::sync::atomic::Ordering::Relaxed);
+            sidebar::set_power_saver(on);
+        });
         let weak = app.downgrade();
         // Closing the window lets an open note save itself first.
         ui::action(app, "quit", &["<Control>q"], move || if let Some(a) = weak.upgrade() { for w in a.windows() { w.close(); } });

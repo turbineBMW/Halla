@@ -37,6 +37,23 @@ pub struct Body {
 /// How much larger a heading is, here and on the cards.
 fn heading_scale(level: u8) -> f64 { if level == 1 { 1.45 } else { 1.2 } }
 
+/// What GTK takes for the end of a line besides `\n`. Keep and the formatting know only that.
+const OTHER_BREAKS: [char; 2] = ['\r', '\u{2029}'];
+
+/// The same with every line break as `\n`.
+fn breaks(rich: &Rich) -> Rich {
+    if !rich.text.contains(OTHER_BREAKS) { return rich.clone(); }
+    let (mut text, mut attrs) = (String::with_capacity(rich.text.len()), Vec::with_capacity(rich.attrs.len()));
+    let mut chars = rich.text.chars().zip(&rich.attrs).peekable();
+    while let Some((c, attr)) = chars.next() {
+        if c == '\r' && chars.peek().is_some_and(|(c, _)| *c == '\n') { continue; }
+        // The others never carry a heading.
+        if OTHER_BREAKS.contains(&c) { text.push('\n'); attrs.push(0); } else { text.push(c); attrs.push(*attr); }
+    }
+    attrs.extend(rich.attrs.last());
+    Rich::new(&text, &attrs)
+}
+
 impl Body {
     /// `changed` runs after every change made by the user.
     pub fn new(view: &sourceview5::View, changed: impl Fn() + 'static) -> Rc<Self> {
@@ -77,7 +94,11 @@ impl Body {
         for (level, (_, b)) in (1..).zip(&me.headings) { b.connect_clicked(glib::clone!(#[weak] me, move |_| me.toggle_heading(level))); }
         clear.connect_clicked(glib::clone!(#[weak] me, move |_| me.clear()));
 
-        me.buffer.connect_insert_text(glib::clone!(#[weak] me, move |_, at, _| {
+        me.buffer.connect_insert_text(glib::clone!(#[weak] me, move |b, at, text| {
+            if text.contains(OTHER_BREAKS) {
+                b.stop_signal_emission_by_name("insert-text");
+                return b.insert(at, &breaks(&Rich::new(text, &[])).text);
+            }
             if !me.busy.get() { me.inserting.set(Some((at.offset(), me.level(at.line())))); }
         }));
         me.buffer.connect_closure("insert-text", true, glib::closure_local!(#[weak] me, move |_: gtk4::TextBuffer, _: gtk4::TextIter, text: &str, _: i32| {
@@ -275,7 +296,7 @@ impl Body {
 
     /// Show a note as stored, if it differs. Earlier steps belong to another text then.
     pub fn set(&self, text: &str, attrs: &[u8]) {
-        let rich = Rich::new(text, attrs);
+        let rich = breaks(&Rich::new(text, attrs));
         if self.rich() == rich { return; }
         let cursor = self.buffer.cursor_position();
         self.show(&rich, cursor);

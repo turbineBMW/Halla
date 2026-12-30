@@ -50,7 +50,10 @@ pub fn manage(ctx: &Rc<Context>) {
         let id = l.id.clone();
         row.connect_apply(glib::clone!(#[weak] ctx, move |r| {
             let name = r.text().trim().to_owned();
-            if !name.is_empty() { ctx.edit(|s| s.rename_label(&id, &name)); }
+            if name.is_empty() { return; }
+            let taken = ctx.engine.store().labels().unwrap_or_default().iter().any(|l| l.id != id && l.name.to_lowercase() == name.to_lowercase());
+            r.set_title(if taken { "Another label has this name" } else { "Label" });
+            if taken { r.add_css_class("error"); } else { r.remove_css_class("error"); ctx.edit(|s| s.rename_label(&id, &name)); }
         }));
         let delete = gtk4::Button::builder().icon_name("user-trash-symbolic").tooltip_text("Delete label").valign(gtk4::Align::Center).css_classes(["flat"]).build();
         delete.connect_clicked(glib::clone!(#[weak] ctx, #[weak] group, #[weak] row, move |b| {

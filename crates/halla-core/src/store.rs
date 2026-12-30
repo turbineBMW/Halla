@@ -31,7 +31,11 @@ const SORT_STEP: i64 = 10_000;
 /// Seconds to leave formatting alone after Google refused it.
 const FORMAT_RETRY: i64 = 300;
 
-pub struct Store { db: Connection }
+pub struct Store {
+    db: Connection,
+    /// SQLite's count of commits made by others, as of the last look.
+    others: i64,
+}
 
 /// Local changes as sent, with the `rev` each had at that moment.
 #[derive(Default)]
@@ -128,6 +132,8 @@ fn conflict(tx: &Connection, id: &str, ours: Option<&Value>, theirs: Option<&Val
     Ok(())
 }
 
+fn others(db: &Connection) -> Result<i64> { Ok(db.query_row("PRAGMA data_version", [], |r| r.get(0))?) }
+
 fn updated() -> Value { json!({"timestamps": {"updated": wire::now()}}) }
 
 fn edited() -> Value {
@@ -144,7 +150,14 @@ impl Store {
     fn init(db: Connection) -> Result<Self> {
         db.busy_timeout(std::time::Duration::from_secs(5))?;
         db.execute_batch(SCHEMA)?;
-        Ok(Self { db })
+        let others = others(&db)?;
+        Ok(Self { db, others })
+    }
+
+    /// Whether another program, such as `halla` in a terminal, wrote here since the last call.
+    pub fn changed_outside(&mut self) -> Result<bool> {
+        let now = others(&self.db)?;
+        Ok(std::mem::replace(&mut self.others, now) != now)
     }
 
     fn write<T>(&mut self, f: impl FnOnce(&Transaction) -> Result<T>) -> Result<T> {
@@ -411,15 +424,26 @@ impl Store {
         })
     }
 
-    /// Indent an item under a top-level one, or bring it back out with `None`.
+    /// Indent an item, as the last one under a top-level one, or with `None` bring it back out,
+    /// right below the one it was under.
     pub fn set_item_parent(&mut self, list: &str, item: &str, parent: Option<&str>) -> Result<()> {
-        self.edit_item(list, item, json!({"superListItemId": parent.unwrap_or_default()}))
+        let note = self.note(list)?;
+        let old = note.items.into_iter().find(|i| i.id == item).ok_or_else(|| Error::NotFound(item.into()))?.parent;
+        if old.as_deref() == parent { return Ok(()); }
+        let siblings = self.siblings(list, parent)?;
+        let index = siblings.iter().position(|(id, _)| Some(id) == old.as_ref()).map_or(siblings.len(), |i| i + 1);
+        self.write(|tx| {
+            let sort = Self::make_room(tx, &siblings, index)?;
+            edit(tx, "nodes", item, &with(edited(), json!({"sortValue": sort.to_string(), "superListItemId": parent.unwrap_or_default()})))?;
+            edit(tx, "nodes", list, &edited())
+        })
     }
 
     /// Delete an item. What was indented under it moves out rather than going with it.
     pub fn delete_item(&mut self, list: &str, item: &str) -> Result<()> {
         let under: Vec<String> = self.note(list)?.items.into_iter().filter(|i| i.parent.as_deref() == Some(item)).map(|i| i.id).collect();
-        for child in under { self.set_item_parent(list, &child, None)?; }
+        // Each goes right below this one, so the last goes first.
+        for child in under.iter().rev() { self.set_item_parent(list, child, None)?; }
         self.edit_item(list, item, json!({"timestamps": {"deleted": wire::now()}}))
     }
 
@@ -462,6 +486,7 @@ impl Store {
     }
 
     pub fn rename_label(&mut self, label: &str, name: &str) -> Result<()> {
+        if self.labels()?.iter().any(|l| l.id != label && l.name.to_lowercase() == name.to_lowercase()) { return Err(Error::LabelExists); }
         self.write(|tx| edit(tx, "labels", label, &with(edited(), json!({"name": name}))))
     }
 
@@ -572,8 +597,13 @@ impl Store {
                 let Some(want) = &f.want else { continue };
                 // Meant for text typed since the upload; it goes along with the next one.
                 if rows(tx, "SELECT id, server, patch, rev FROM nodes WHERE parent = ?1 AND patch IS NOT NULL", [&note])?.iter().any(|(_, r)| r.patch.as_ref().is_some_and(|p| p.get("text").is_some())) { continue; }
-                // Not uploaded yet, or deleted.
-                let Some(mut json) = row(tx, "nodes", &note)?.and_then(|r| r.server) else { continue };
+                let Some(node) = row(tx, "nodes", &note)? else {
+                    // The note is gone, so this would wait forever.
+                    tx.execute("DELETE FROM formats WHERE note = ?1", [&note])?;
+                    continue;
+                };
+                // Not uploaded yet.
+                let Some(mut json) = node.server else { continue };
                 let (doc, revision) = match (&f.doc, f.revision) {
                     (Some(d), Some(r)) => (d, r),
                     (None, None) => continue,
@@ -649,9 +679,14 @@ fn remove(tx: &Connection, id: &str, r: &Row) -> Result<usize> {
     // Only edits worth keeping count: not our own deletion.
     let lost = r.patch.is_some() && !wire::deleted(&ours);
     if lost { conflict(tx, id, Some(&ours), None)?; }
+    forget(tx, id)?;
+    Ok(lost as usize)
+}
+
+fn forget(tx: &Connection, id: &str) -> Result<()> {
     tx.execute("DELETE FROM nodes WHERE id = ?1", [id])?;
     tx.execute("DELETE FROM formats WHERE note = ?1", [id])?;
-    Ok(lost as usize)
+    Ok(())
 }
 
 fn apply(tx: &Connection, page: &Value, sent: &Pending) -> Result<Applied> {
@@ -696,7 +731,7 @@ fn apply(tx: &Connection, page: &Value, sent: &Pending) -> Result<Applied> {
             }
         }
         if wire::deleted(&new) && patch.is_none() {
-            tx.execute("DELETE FROM nodes WHERE id = ?1", [id])?;
+            forget(tx, id)?;
             continue;
         }
         tx.execute("INSERT INTO nodes (id, parent, server, patch, rev) VALUES (?1, ?2, ?3, ?4, ?5)
@@ -707,7 +742,7 @@ fn apply(tx: &Connection, page: &Value, sent: &Pending) -> Result<Applied> {
     for (id, rev) in acks {
         let Some(r) = row(tx, "nodes", id)?.filter(|r| r.rev == rev) else { continue };
         let v = r.effective();
-        if wire::deleted(&v) { tx.execute("DELETE FROM nodes WHERE id = ?1", [id])?; }
+        if wire::deleted(&v) { forget(tx, id)?; }
         else { tx.execute("UPDATE nodes SET server = ?2, patch = NULL WHERE id = ?1", params![id, v.to_string()])?; }
     }
     for s in &sent.labels {

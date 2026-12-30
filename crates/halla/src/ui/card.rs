@@ -116,7 +116,7 @@ pub fn picture(ctx: &Rc<Context>, note: &Note, media: &halla_core::Media, height
 
 type Act = Box<dyn Fn(&Rc<Context>)>;
 
-fn menu(ctx: &Rc<Context>, at: &gtk4::Button, note: &Note, x: f64, y: f64) {
+pub fn menu(ctx: &Rc<Context>, at: &gtk4::Button, note: &Note, x: f64, y: f64) {
     let group = gio::SimpleActionGroup::new();
     let menu = gio::Menu::new();
     let add = |name: &str, label: &str, f: Act| {
@@ -143,7 +143,12 @@ fn menu(ctx: &Rc<Context>, at: &gtk4::Button, note: &Note, x: f64, y: f64) {
     popover.set_has_arrow(false);
     popover.set_halign(gtk4::Align::Start);
     popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-    // Removed only after the chosen action has run.
-    popover.connect_closed(|p| { let p = p.clone(); glib::idle_add_local_once(move || p.unparent()); });
+    // Off the screen when closed, or when the card goes away under it. It's removed only after the
+    // chosen action has run, and the card has to outlive it: GTK leaves that to us.
+    let card = at.clone();
+    popover.connect_unmap(move |p| {
+        let (p, card) = (p.clone(), card.clone());
+        glib::idle_add_local_once(move || { if p.parent().is_some() { p.unparent(); } drop(card); });
+    });
     popover.popup();
 }

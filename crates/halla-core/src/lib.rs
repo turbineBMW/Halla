@@ -38,6 +38,8 @@ pub enum Error {
     Json(#[from] serde_json::Error),
     #[error("system keyring: {0}")]
     Keyring(#[from] oo7::Error),
+    #[error("there is already a label with that name")]
+    LabelExists,
     #[error("no such note, item or label: {0}")]
     NotFound(String),
 }

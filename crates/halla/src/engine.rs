@@ -1,7 +1,7 @@
 //! Syncing in the background. The interface edits the local store and calls `kick`; a task on
 //! tokio does the rest and reports back through `events`.
 use halla_core::{Error, KeepClient, Media, Note, Result, Store, client::Remote, sync};
-use std::{path::PathBuf, sync::{Arc, Mutex, MutexGuard, atomic::{AtomicBool, Ordering}}, time::Duration};
+use std::{fs, io::Write, os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt}, path::{Path, PathBuf}, sync::{Arc, Mutex, MutexGuard, atomic::{AtomicBool, AtomicU64, Ordering}}, time::Duration};
 use tokio::sync::Notify;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -29,6 +29,8 @@ pub enum Event {
     Syncing,
     /// Everything is in sync; whether anything here changed.
     Synced { changed: bool },
+    /// Another program changed the notes here.
+    Changed,
     /// Couldn't sync; edits are kept and tried again.
     Offline(String),
     /// Google no longer accepts the sign-in.
@@ -96,17 +98,33 @@ impl Engine {
         Some(async move {
             if let Some(p) = &cached && let Ok(bytes) = tokio::fs::read(p).await { return Ok(bytes); }
             let (bytes, _) = client.media(&parent, &blob, drawing.as_deref()).await?;
-            if let Some(p) = &cached {
-                let _ = tokio::fs::create_dir_all(p.parent().expect("has a parent")).await;
-                if let Err(e) = tokio::fs::write(p, &bytes).await { tracing::warn!("caching an attachment: {e}"); }
-            }
-            Ok(bytes)
+            let Some(p) = cached else { return Ok(bytes) };
+            Ok(tokio::task::spawn_blocking(move || {
+                if let Err(e) = keep(&p, &bytes) { tracing::warn!("caching an attachment: {e}"); }
+                bytes
+            }).await.expect("writing a file doesn't panic"))
         })
     }
 }
 
 impl Drop for Engine {
     fn drop(&mut self) { self.task.abort(); }
+}
+
+/// Store an attachment where only the user can read it. It gets its name once complete, so a
+/// file that is there is whole.
+fn keep(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let dir = path.parent().expect("has a parent");
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    // Earlier versions made it readable for everyone.
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    let part = dir.join(format!("part.{}.{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
+    let write = || {
+        fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&part)?.write_all(bytes)?;
+        fs::rename(&part, path)
+    };
+    write().inspect_err(|_| { let _ = fs::remove_file(&part); })
 }
 
 fn cache_path(blob: &str) -> Option<PathBuf> {
@@ -119,6 +137,8 @@ async fn run<R: Remote>(remote: Arc<R>, store: Arc<Mutex<Store>>, kick: Arc<Noti
     loop {
         let _ = tx.send(Event::Syncing).await;
         let result = { let _one = gate.lock().await; sync(&*remote, &store).await };
+        let outside = store.lock().unwrap_or_else(|e| e.into_inner()).changed_outside();
+        if outside.unwrap_or(false) { let _ = tx.send(Event::Changed).await; }
         let event = match result {
             Ok(r) => Event::Synced { changed: r.received > 0 || r.sent > 0 || r.full },
             Err(Error::Login(e)) => { tracing::warn!("sign-in refused: {e}"); Event::SignedOut }
@@ -152,6 +172,40 @@ async fn run<R: Remote>(remote: Arc<R>, store: Arc<Mutex<Store>>, kick: Arc<Noti
 mod tests {
     use super::*;
     use halla_core::fake::Fake;
+
+    #[test]
+    fn attachments_are_private_and_never_partial() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("media/blob");
+        fs::create_dir(file.parent().unwrap()).unwrap();
+        fs::set_permissions(file.parent().unwrap(), fs::Permissions::from_mode(0o755)).unwrap();
+        for text in ["one", "two"] {
+            keep(&file, text.as_bytes()).unwrap();
+            assert_eq!(fs::read(&file).unwrap(), text.as_bytes());
+        }
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&file), mode(file.parent().unwrap())), (0o600, 0o700));
+        assert_eq!(fs::read_dir(file.parent().unwrap()).unwrap().count(), 1, "nothing else is left");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn notices_what_another_program_wrote() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("keep.db");
+        let (tx, events) = async_channel::unbounded();
+        let (_watching, watched) = tokio::sync::watch::channel(Watching::Active);
+        let remote = Arc::new(Fake::default());
+        let task = tokio::spawn(run(remote.clone(), Arc::new(Mutex::new(Store::open(&path).unwrap())), Arc::default(), watched, Arc::default(), tx));
+        let look = async || { let mut seen = false; loop { match events.recv().await.unwrap() { Event::Changed => seen = true, Event::Synced { .. } => return seen, _ => {} } } };
+        assert!(!look().await && !look().await, "its own writes don't count");
+        // The other program also sends the note and takes the news, so a sync finds nothing.
+        let other = Mutex::new(Store::open(&path).unwrap());
+        other.lock().unwrap().create_note("From a terminal", "").unwrap();
+        sync(&*remote, &other).await.unwrap();
+        assert!(look().await);
+        assert!(!look().await);
+        task.abort();
+    }
 
     #[tokio::test(start_paused = true)]
     async fn looks_more_often_while_someone_is_watching() {

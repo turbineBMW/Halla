@@ -150,11 +150,12 @@ impl NotesView {
         glib::spawn_future_local(async move {
             while let Ok(event) = events.recv().await {
                 let Some(me) = me.upgrade() else { return };
+                if event == Event::Changed { me.ctx.redraw(); continue; }
                 // Looking for news happens all the time; only say so when it matters.
                 if event == Event::Syncing && me.loaded.get() && me.ctx.engine.store().pending_count().unwrap_or(0) == 0 { continue; }
                 let status = match &event {
                     Event::Syncing => "Syncing…",
-                    Event::Synced { .. } => "",
+                    Event::Synced { .. } | Event::Changed => "",
                     Event::Offline(_) => "Offline · changes are saved here",
                     Event::SignedOut => "Google ended the sign-in · sign out and in again",
                 };

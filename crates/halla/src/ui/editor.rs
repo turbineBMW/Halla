@@ -241,8 +241,10 @@ impl Editor {
     }
 
     fn on_note(&self, f: impl FnOnce(&mut halla_core::Store, &str) -> halla_core::Result<()>) {
-        let Some(id) = self.ensure() else { return };
+        if self.ensure().is_none() { return; }
         self.save();
+        // Saving may have had to start a new note.
+        let Some(id) = self.id.borrow().clone() else { return };
         self.ctx.edit(|s| f(s, &id));
     }
 
@@ -257,19 +259,67 @@ impl Editor {
 
     fn save(&self) {
         if let Some(t) = self.timer.take() { t.remove(); }
-        let title = self.title_dirty.take().then(|| self.title.text().to_string());
-        let body = self.text_dirty.take().then(|| self.body.rich());
-        let items = self.typed.take();
+        let title = self.title_dirty.get().then(|| self.title.text().to_string());
+        let body = self.text_dirty.get().then(|| self.body.rich());
+        let items = self.typed.borrow().clone();
         // Nothing typed yet, or typed and erased again.
         if self.id.borrow().is_none() && title.as_deref().unwrap_or("").is_empty() && body.as_ref().is_none_or(|b| b.text.is_empty()) { return; }
         if title.is_none() && body.is_none() && items.is_empty() { return; }
         let Some(id) = self.ensure() else { return };
+        let mut moved = false;
         self.ctx.edit(|s| {
-            if let Some(t) = &title { s.set_title(&id, t)?; }
-            if let Some(b) = &body { s.set_body(&id, &b.text, &b.attrs)?; }
-            for (item, text) in &items { s.set_item_text(&id, item, text)?; }
+            match s.note(&id) {
+                Ok(note) => {
+                    if let Some(t) = &title { s.set_title(&id, t)?; }
+                    if let Some(b) = &body { s.set_body(&id, &b.text, &b.attrs)?; }
+                    for (item, text) in &items {
+                        if note.items.iter().any(|i| i.id == *item) { s.set_item_text(&id, item, text)?; } else { self.restore_item(s, &note, item, text)?; }
+                    }
+                }
+                Err(halla_core::Error::NotFound(_)) => { self.restore_note(s)?; moved = true; }
+                Err(e) => return Err(e),
+            }
+            // Only now, so that after an error it's all still here to be saved next time. Before the
+            // redraw, which leaves unsaved text alone.
+            self.title_dirty.set(false);
+            self.text_dirty.set(false);
+            self.typed.borrow_mut().clear();
             Ok(())
         });
+        if moved { self.ctx.toast.add_toast(adw::Toast::new("This note was deleted elsewhere. What you had open is now a new note.")); }
+    }
+
+    /// An item was deleted elsewhere while it was typed in: put it back where it was.
+    fn restore_item(&self, s: &mut halla_core::Store, note: &Note, item: &str, text: &str) -> halla_core::Result<()> {
+        if text.is_empty() { return Ok(()); }
+        let rows: Vec<String> = self.rows.iter::<Row>().flatten().map(|r| r.id()).collect();
+        let at = rows.iter().position(|r| r == item).unwrap_or(0);
+        let above = rows[..at].iter().rev().find(|r| note.items.iter().any(|i| i.id == **r));
+        let new = match above { Some(a) => s.insert_item(&note.id, a, text)?, None => s.add_item(&note.id, text, None)? };
+        // Keep the cursor in it too.
+        self.focus.replace(Some((new, -1)));
+        Ok(())
+    }
+
+    /// The whole note was deleted elsewhere while it was typed in: make a new one of it.
+    fn restore_note(&self, s: &mut halla_core::Store) -> halla_core::Result<()> {
+        let title = self.title.text();
+        let new = if self.kind == NoteKind::Text {
+            let (new, body) = (s.create_note(&title, "")?, self.body.rich());
+            s.set_body(&new, &body.text, &body.attrs)?;
+            new
+        } else {
+            let new = s.create_list(&title, &[])?;
+            let mut top: Option<String> = None;
+            for r in self.rows.iter::<Row>().flatten().filter(|r| r.kind() == Kind::Item) {
+                let id = s.add_item(&new, &r.text(), top.as_deref().filter(|_| r.indented()))?;
+                if r.checked() { s.set_checked(&new, &id, true)?; }
+                if !r.indented() { top = Some(id); }
+            }
+            new
+        };
+        self.id.replace(Some(new));
+        Ok(())
     }
 
     fn tint(&self, color: &str) {
@@ -329,8 +379,9 @@ impl Editor {
 
     /// Change a list item, keeping what was typed so far.
     fn on_item<T>(&self, f: impl FnOnce(&mut halla_core::Store, &str) -> halla_core::Result<T>) -> Option<T> {
-        let id = self.ensure()?;
+        self.ensure()?;
         self.save();
+        let id = self.id.borrow().clone()?;
         self.ctx.edit(|s| f(s, &id))
     }
 
@@ -665,6 +716,74 @@ mod tests {
         e.body.view.buffer().set_text("");
         e.dialog.force_close();
         drop(e);
+
+        // Other line breaks become normal ones, whether typed, pasted or stored.
+        create(&ctx, NoteKind::Text, None);
+        wait(100);
+        let e = current();
+        e.body.view.buffer().set_text("Title\r\nrest\rmore\u{2029}end");
+        assert_eq!(e.body.rich().text, "Title\nrest\nmore\nend");
+        e.body.view.buffer().place_cursor(&e.body.view.buffer().start_iter());
+        e.body.toggle_heading(1);
+        assert_eq!(e.body.rich().attrs[5], h1);
+        e.body.set("a\rb\r\nBig\nc", &[0, 0, 0, 0, 0, 0, 0, 0, h1, 0, 0]);
+        assert_eq!((e.body.rich().text.as_str(), e.body.rich().attrs), ("a\nb\nBig\nc", vec![0, 0, 0, 0, 0, 0, 0, h1, 0, 0]));
+        e.dialog.force_close();
+        drop(e);
+
+        // Deleted elsewhere while typing: an item comes back in its place, a note as a new one.
+        let list = ctx.edit(|s| s.create_list("Trip", &["one", "two", "three"])).unwrap();
+        open(&ctx, &list);
+        wait(200);
+        let e = current();
+        let two = row(&e, "two");
+        field(&e, &two).buffer().set_text("two and more");
+        ctx.edit(|s| s.delete_item(&list, &two.id()));
+        wait(700);
+        assert_eq!(texts(&e), ["one", "two and more", "three", "+"]);
+        assert!(field(&e, &row(&e, "two and more")).has_focus(), "typing can go on");
+        field(&e, &row(&e, "three")).buffer().set_text("3");
+        ctx.edit(|s| s.delete_note(&list));
+        wait(700);
+        let new = e.id.borrow().clone().unwrap();
+        assert_ne!(new, list);
+        assert_eq!(ctx.engine.store().note(&new).unwrap().items.iter().map(|i| i.text.clone()).collect::<Vec<_>>(), ["one", "two and more", "3"]);
+        assert_eq!(texts(&e), ["one", "two and more", "3", "+"]);
+        e.dialog.force_close();
+        drop((e, two));
+        wait(400);
+        create(&ctx, NoteKind::Text, None);
+        wait(100);
+        let e = current();
+        e.body.view.buffer().set_text("Draft");
+        e.save();
+        let old = e.id.borrow().clone().unwrap();
+        e.body.view.buffer().set_text("Draft two");
+        ctx.edit(|s| s.delete_note(&old));
+        e.dialog.force_close();
+        drop(e);
+        wait(400);
+        assert_eq!(ctx.engine.store().notes().unwrap()[0].text, "Draft two");
+
+        // A card can go away while its menu is open, or because of what was chosen in it.
+        for chosen in [true, false] {
+            let holder = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+            ctx.window.set_content(Some(&holder));
+            let note = ctx.engine.store().notes().unwrap()[0].clone();
+            let card = card::card(&ctx, &note);
+            holder.append(&card);
+            wait(200);
+            card::menu(&ctx, &card, &note, 5.0, 5.0);
+            wait(200);
+            let menu = card.last_child().and_downcast::<gtk4::PopoverMenu>().expect("an open menu");
+            assert!(menu.is_mapped());
+            if chosen { menu.popdown(); }
+            holder.remove(&card);
+            let gone = (glib::object::ObjectExt::downgrade(&card), glib::object::ObjectExt::downgrade(&menu));
+            drop((card, menu));
+            wait(400);
+            assert!(gone.0.upgrade().is_none() && gone.1.upgrade().is_none(), "both are freed");
+        }
 
         // A long list only makes widgets for what is on screen.
         let id = find("Everything I might pack");

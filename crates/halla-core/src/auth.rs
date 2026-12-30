@@ -12,6 +12,8 @@ pub const SIGN_IN_COOKIE: &str = "oauth_token";
 pub const AUTH_URL: &str = "https://android.clients.google.com/auth";
 const KEEP_APP: &str = "com.google.android.keep";
 const CLIENT_SIG: &str = "38918a453d07199354f8b19af05ec6562ced5788";
+/// Answers that mean the master token itself is no good. Any other error may pass.
+const FINAL: [&str; 8] = ["BadAuthentication", "NeedsBrowser", "AccountDeleted", "AccountDisabled", "NotVerified", "TermsNotAgreed", "DeviceManagementRequiredOrSyncDisabled", "InvalidSecondFactor"];
 const SCOPES: &str = "oauth2:https://www.googleapis.com/auth/memento https://www.googleapis.com/auth/reminders";
 
 /// Everything needed to act as the user. The master token opens much more than Keep, so this is
@@ -54,14 +56,18 @@ pub async fn exchange(auth_url: &str, email: &str, cookie: &str) -> Result<Crede
     Ok(Credentials { email, device_id, master_token })
 }
 
-/// Get a short-lived access token for Keep.
+/// Get a short-lived access token for Keep. Only `Error::Login` means that signing in again is
+/// needed; other errors are worth another try later.
 pub async fn access_token(http: &reqwest::Client, auth_url: &str, c: &Credentials) -> Result<String> {
     let mut reply = post(http, auth_url, &c.email, &c.device_id, &[
         ("EncryptedPasswd", &c.master_token),
         ("service", SCOPES),
         ("app", KEEP_APP),
-    ]).await?;
-    reply.remove("Auth").filter(|t| !t.is_empty()).ok_or_else(|| Error::Login("no access token in the answer".into()))
+    ]).await.map_err(|e| match e {
+        Error::Login(code) if !FINAL.contains(&code.as_str()) => Error::Api { code: 503, message: format!("sign-in service: {code}") },
+        e => e,
+    })?;
+    reply.remove("Auth").filter(|t| !t.is_empty()).ok_or(Error::Protocol("no access token in the answer"))
 }
 
 async fn post(http: &reqwest::Client, url: &str, email: &str, device_id: &str, extra: &[(&str, &str)]) -> Result<HashMap<String, String>> {
@@ -115,5 +121,16 @@ mod tests {
         Mock::given(method("POST")).respond_with(ResponseTemplate::new(403).set_body_string("Error=BadAuthentication\n")).mount(&server).await;
         let e = exchange(&server.uri(), "a@example.com", "x").await.unwrap_err();
         assert!(matches!(e, Error::Login(code) if code == "BadAuthentication"));
+    }
+
+    #[tokio::test]
+    async fn only_a_refused_token_ends_the_sign_in() {
+        let c = Credentials { email: "a@example.com".into(), device_id: "d".into(), master_token: "m".into() };
+        for (status, body, ends) in [(403, "Error=BadAuthentication\n", true), (403, "Error=ServiceUnavailable\n", false), (200, "Expiry=0\n", false), (500, "", false)] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST")).respond_with(ResponseTemplate::new(status).set_body_string(body)).mount(&server).await;
+            let e = access_token(&http().unwrap(), &server.uri(), &c).await.unwrap_err();
+            assert_eq!(matches!(e, Error::Login(_)), ends, "{body}: {e}");
+        }
     }
 }

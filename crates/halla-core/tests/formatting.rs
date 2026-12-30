@@ -102,3 +102,15 @@ async fn an_unknown_change_leads_to_a_fresh_download() {
     t.sync().await;
     t.all("one two", "iii     ");
 }
+
+#[tokio::test]
+async fn formatting_of_a_deleted_note_does_not_wait_forever() {
+    for silent in [false, true] {
+        let t = Two::new("word", "     ").await;
+        t.remote.state.lock().unwrap().silent = silent;
+        t.edit(&t.a, "word", "bbbb ");
+        t.a.lock().unwrap().delete_note(&t.note).unwrap();
+        sync(&t.remote, &t.a).await.unwrap();
+        assert_eq!(t.a.lock().unwrap().pending_count().unwrap(), 0);
+    }
+}

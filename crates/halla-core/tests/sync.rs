@@ -103,8 +103,10 @@ async fn unknown_fields_and_remote_edits_survive_a_local_edit() {
     assert_eq!((n["title"].as_str(), n["color"].as_str(), report.conflicts), (Some("Renamed"), Some("RED"), 0));
     assert_eq!(n["futureFormatting"], json!([{"bold": [0, 4]}]));
     // Text that wasn't edited is not sent, so it can't undo someone else's.
-    let line = remote.line(&id)["id"].as_str().unwrap().to_owned();
-    db.lock().unwrap().set_item_parent(&id, &line, None).unwrap();
+    let list = db.lock().unwrap().create_list("L", &["a"]).unwrap();
+    sync(&remote, &db).await.unwrap();
+    let line = remote.line(&list)["id"].as_str().unwrap().to_owned();
+    db.lock().unwrap().set_checked(&list, &line, true).unwrap();
     sync(&remote, &db).await.unwrap();
     let uploads = &remote.state.lock().unwrap().uploads;
     let sent = uploads.last().unwrap().nodes.iter().find(|n| n["id"] == line.as_str()).unwrap();

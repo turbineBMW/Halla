@@ -1,7 +1,7 @@
 //! Halla's Google Keep core: sign-in, the Android sync protocol and an offline-first store.
 //!
 //! The protocol is undocumented. It was worked out from gkeepapi, gpsoauth and
-//! robert-crandall/gkeep (all MIT). See `README.md` for how the pieces fit together.
+//! robert-crandall/gkeep (all MIT). See `docs/internals.md` for how the pieces fit together.
 pub mod auth;
 pub mod client;
 #[cfg(feature = "fake")]
